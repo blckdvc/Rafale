@@ -53,6 +53,8 @@
 	<string>NSApplication</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Rafale asks macOS to restart, shut down or log out when an installed package requires it, only after you confirm.</string>
 	<key>SUFeedURL</key>
 	<string>https://github.com/blckdvc/Rafale/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
