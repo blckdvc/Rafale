@@ -261,7 +261,8 @@ struct ItemDetail: View {
                     row("Identifiant", p.identifier)
                     row("Version", p.version)
                     row("Déjà installé", p.installedVersion ?? L("Non"))
-                    row("Destination", p.kind == .app ? p.destination : L("Décidée par le paquet"))
+                    row("Destination", p.kind == .app ? p.destination
+                        : p.kind == .pkg ? L("Décidée par le paquet") : L("Décidée par l'installeur"))
                     row("Taille installée", formatBytes(p.sizeBytes))
                     row("Signature", p.trustDetail.isEmpty ? p.trust.label : "\(p.trust.label) — \(p.trustDetail)")
                     if p.packages.count > 1 {

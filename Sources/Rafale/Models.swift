@@ -70,9 +70,10 @@ struct PkgRef: Hashable {
     var installed: String?
 }
 
-/// Ce qu'un fichier de la file installe réellement : une app à copier ou un paquet.
+/// Ce qu'un fichier de la file installe réellement : une app à copier, un paquet,
+/// ou un installeur InstallBuilder lancé en mode silencieux.
 struct Payload: Identifiable {
-    enum Kind { case app, pkg }
+    enum Kind { case app, pkg, installBuilder }
     let id = UUID()
     var kind: Kind
     /// Chemin relatif à la racine du conteneur (image montée, archive extraite, dossier du pkg).
@@ -186,7 +187,11 @@ final class QueueItem: ObservableObject, Identifiable {
         if case .manual = state { return kind == .pkg ? src : "\(src) → " + L("installeur") }
         guard let p = payloads.first else { return src }
         if kind == .pkg { return "PKG" }
-        return "\(src) → " + (p.kind == .app ? "App" : "PKG")
+        switch p.kind {
+        case .app: return "\(src) → App"
+        case .pkg: return "\(src) → PKG"
+        case .installBuilder: return "\(src) → InstallBuilder"
+        }
     }
 
     var isManual: Bool { if case .manual = state { return true }; return false }
