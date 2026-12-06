@@ -130,6 +130,89 @@ final class AnalyzerTests: XCTestCase {
         XCTAssertTrue(r.payloads.isEmpty)
     }
 
+    /// An installer app as vendors ship them: an executable stub plus whatever it carries in Resources.
+    private func installerApp(_ name: String, in folder: URL) throws -> URL {
+        let installer = try app(name, id: "com.example.rafale.tests.installer", version: "1.0", in: folder)
+        let resources = installer.appendingPathComponent("Contents/Resources")
+        try FileManager.default.createDirectory(at: resources.appendingPathComponent("en.lproj"),
+                                                withIntermediateDirectories: true)
+        return installer
+    }
+
+    private func diskImage(of src: URL, name: String) throws -> URL {
+        let dmg = dir.appendingPathComponent(name + ".dmg")
+        try run("/usr/bin/hdiutil", ["create", "-quiet", "-fs", "HFS+", "-srcfolder", src.path,
+                                     "-volname", name, "-format", "UDZO", dmg.path])
+        return dmg
+    }
+
+    func testDiskImageWithAnInstallerThatCarriesAPackage() throws {
+        let src = dir.appendingPathComponent("map")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let installer = try installerApp("MAP-1.2.1-installer", in: src)
+        let resources = installer.appendingPathComponent("Contents/Resources")
+        let pkg = try componentPkg("com.example.rafale.tests.map", version: "1.2.1", name: "MAP.pkg")
+        try FileManager.default.moveItem(at: pkg, to: resources.appendingPathComponent("MAP.pkg"))
+        let uninstall = try componentPkg("com.example.rafale.tests.map.uninstall", version: "1.2.1", name: "Uninstall MAP.pkg")
+        try FileManager.default.moveItem(at: uninstall, to: resources.appendingPathComponent("Uninstall MAP.pkg"))
+
+        let r = Analyzer.analyze(url: try diskImage(of: src, name: "MAP"), kind: .dmg)
+        XCTAssertEqual(r.state, .ready)
+        XCTAssertEqual(r.payloads.map(\.relativePath), ["MAP-1.2.1-installer.app/Contents/Resources/MAP.pkg"],
+                       "the package is installed directly and the uninstaller is left out")
+        let p = try XCTUnwrap(r.payloads.first)
+        XCTAssertEqual(p.kind, .pkg)
+        XCTAssertEqual(p.identifier, "com.example.rafale.tests.map")
+        XCTAssertEqual(p.version, "1.2.1")
+        XCTAssertEqual(r.notes.count, 1, "the row says where the package came from")
+    }
+
+    func testDiskImageWithAnInstallerThatCarriesAnApp() throws {
+        let src = dir.appendingPathComponent("tool")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let installer = try installerApp("Install Tool", in: src)
+        let resources = installer.appendingPathComponent("Contents/Resources")
+        _ = try app("Tool", id: "com.example.rafale.tests.carried", version: "2.0", in: resources)
+
+        let r = Analyzer.analyze(url: try diskImage(of: src, name: "Tool"), kind: .dmg)
+        XCTAssertEqual(r.state, .ready)
+        let p = try XCTUnwrap(r.payloads.first)
+        XCTAssertEqual(r.payloads.count, 1)
+        XCTAssertEqual(p.kind, .app)
+        XCTAssertEqual(p.relativePath, "Install Tool.app/Contents/Resources/Tool.app")
+        XCTAssertEqual(p.destination, "/Applications/Tool.app")
+        XCTAssertEqual(p.version, "2.0")
+    }
+
+    func testInstallerWithOnlyInternalHelpersStaysManual() throws {
+        let installer = try installerApp("Setup Widget", in: dir)
+        let resources = installer.appendingPathComponent("Contents/Resources")
+        _ = try app("Downloader", id: "com.example.rafale.tests.a", version: "1.0", in: resources)
+        _ = try app("Crash Reporter", id: "com.example.rafale.tests.b", version: "1.0", in: resources)
+        // A helper outside Resources is never taken for the product.
+        let helpers = installer.appendingPathComponent("Contents/Library/LoginItems")
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        _ = try app("Widget", id: "com.example.rafale.tests.c", version: "1.0", in: helpers)
+        XCTAssertNil(Analyzer.embedded(in: installer))
+    }
+
+    func testInstallerPrefersTheAppNamedAfterTheProduct() throws {
+        let installer = try installerApp("Widget Pro 3.1 Installer", in: dir)
+        let resources = installer.appendingPathComponent("Contents/Resources")
+        _ = try app("Widget Pro", id: "com.example.rafale.tests.widget", version: "3.1", in: resources)
+        _ = try app("Updater", id: "com.example.rafale.tests.updater", version: "1.0", in: resources)
+        let found = try XCTUnwrap(Analyzer.embedded(in: installer))
+        XCTAssertEqual(found.apps.map(\.lastPathComponent), ["Widget Pro.app"])
+        XCTAssertTrue(found.pkgs.isEmpty)
+    }
+
+    func testProductNameOfAnInstaller() {
+        func name(_ s: String) -> String { Analyzer.productName(of: URL(fileURLWithPath: "/tmp/\(s).app")) }
+        XCTAssertEqual(name("MAP-1.2.1-installer"), "map")
+        XCTAssertEqual(name("Install Foo Pro"), "foo pro")
+        XCTAssertEqual(name("Bar_Setup_v2"), "bar v")
+    }
+
     func testMissingFile() {
         let r = Analyzer.analyze(url: dir.appendingPathComponent("gone.pkg"), kind: .pkg)
         if case .unsupported = r.state {} else { XCTFail("a missing file is unsupported") }
