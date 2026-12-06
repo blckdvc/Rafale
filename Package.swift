@@ -16,6 +16,11 @@ let package = Package(
                 // Sparkle.framework est embarqué dans Contents/Frameworks par build.sh.
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
             ]
-        )
+        ),
+        .testTarget(
+            name: "RafaleTests",
+            dependencies: ["Rafale"],
+            path: "Tests/RafaleTests"
+        ),
     ]
 )

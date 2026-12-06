@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    # Apple Silicon runner: Rafale ships arm64 only.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: swift --version && uname -m
+
+      - uses: actions/cache@v4
+        with:
+          path: .build
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          restore-keys: spm-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Unit tests
+        run: swift test
+
+      - name: Build the app (ad hoc signed)
+        run: ./build.sh
+
+      - name: Check the bundle
+        run: |
+          set -euo pipefail
+          APP=build/Rafale.app
+          test "$(lipo -archs "$APP/Contents/MacOS/Rafale")" = "arm64"
+          if find "$APP/Contents/Frameworks" -type f -perm +111 -exec lipo -archs {} \; 2>/dev/null | grep -q x86_64; then
+            echo "Intel slice left in Sparkle"; exit 1
+          fi
+          codesign --verify --deep --strict "$APP"
+          plutil -lint "$APP/Contents/Info.plist"
+          plutil -lint Resources/en.lproj/Localizable.strings
+
+      - name: Zip the app
+        run: ditto -c -k --sequesterRsrc --keepParent build/Rafale.app Rafale.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rafale-${{ github.sha }}
+          path: Rafale.zip
+          retention-days: 7

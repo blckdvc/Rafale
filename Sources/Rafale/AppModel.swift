@@ -444,9 +444,13 @@ final class AppModel: ObservableObject {
             if o.scriptsFailed > 0 { parts.append(L("%d script(s) en échec", o.scriptsFailed)) }
             if o.skipped > 0 { parts.append(L("%d non exécuté(s)", o.skipped)) }
             if !manual.isEmpty { parts.append(L("%d à finir à la main", manual.count)) }
+            if o.restart != .none { parts.append(Restart.pending(o.restart)) }
             self.summary = parts.joined(separator: " · ")
             NSSound(named: o.failed + o.scriptsFailed > 0 ? "Basso" : "Glass")?.play()
             if trash { self.clearDone() }
+            // Les installeurs interactifs viennent d'être ouverts : on ne propose pas de
+            // redémarrer sous leurs pieds, le résumé suffit.
+            if o.restart != .none, manual.isEmpty { Restart.offer(o.restart) }
         }
     }
 

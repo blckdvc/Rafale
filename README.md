@@ -64,6 +64,7 @@ Free and open-source 🙂 — if you feel like it, buy me a few tokens:
 ![Rafale — a batch in progress: one item installed, one being written, the others waiting](docs/screenshot-running.png)
 
 - Optionally, installed files are moved to the Trash when they succeed.
+- **Restart when a package asks for it.** Packages that declare a restart, shutdown or logout are flagged during analysis. When the batch ends, Rafale offers to do it, or to leave it for later; it never restarts on its own, and open apps get to save their documents first.
 
 ![Rafale — the end of a batch: four items installed, one failure with its log, one installer left to finish by hand](docs/screenshot-done.png)
 
@@ -124,10 +125,13 @@ Free and open-source 🙂 — if you feel like it, buy me a few tokens:
 Requires Xcode command line tools with Swift 5.9 or later.
 
 ```bash
-./build.sh
+./build.sh     # assemble build/Rafale.app
+swift test     # unit tests, including real packages, archives and disk images built on the fly
 ```
 
 The app is assembled in `build/Rafale.app`. Launching it with `-demoData YES` shows an invented queue instead of your own, for screenshots; `-demoStage running`, `done` or `empty` picks the state, and `-demoSelect script` selects a row that carries a post-install script, `-demoSelect group` the header of a group. To sign with your own certificate, write its name in a local `.identite` file or run `IDENTITE="Certificate Name" ./build.sh`; without either, the build is ad hoc signed. The icon is drawn by `tools/make-icns.sh`.
+
+Every push and pull request is built and tested on an Apple Silicon runner by GitHub Actions (`.github/workflows/ci.yml`); the ad hoc signed app is attached to the run for a week.
 
 ## Releasing
 
@@ -142,7 +146,6 @@ Bumps the version, builds, zips, signs the archive with the Sparkle key from the
 - Rafale is not sandboxed and not notarized; it cannot be distributed through the Mac App Store.
 - Interactive installers, encrypted disk images and password-protected archives are not automated.
 - The administrator prompt is the standard macOS one for scripts: recent versions of macOS name Rafale in it but show their own generic warning rather than the list of what is about to be installed and run, and do not offer Touch ID.
-- A package that requires a restart is installed, but Rafale does not restart the Mac.
 - There is no uninstaller and no download from a URL.
 - Scripts found inside a disk image or an archive are not run; only scripts stored as files next to the installer are.
 - A post-install script that leaves a background process attached to its output keeps its row busy until that process exits.
@@ -158,9 +161,11 @@ Bumps the version, builds, zips, signs the archive with the Sparkle key from the
 | `Sources/Rafale/AppModel.swift` | Queue, saved lists, session |
 | `Sources/Rafale/QueueTable.swift` | Queue table and its cells |
 | `Sources/Rafale/ContentView.swift` | Main window, toolbar, details pane |
+| `Sources/Rafale/Restart.swift` | Offers the restart, shutdown or logout a package asks for |
 | `Sources/Rafale/RafaleApp.swift` | App entry, menus, menu bar item, About window, updater |
 | `Sources/Rafale/Models.swift`, `Support.swift` | Data types, shell and localization helpers |
 | `Sources/Rafale/DemoData.swift` | Invented queue used for screenshots |
 | `Resources/` | `Info.plist`, icons, translations |
+| `Tests/RafaleTests/` | Unit tests |
 | `tools/` | Icon drawing scripts |
 | `build.sh`, `release.sh` | Build and release |

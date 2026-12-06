@@ -84,6 +84,17 @@ enum Analyzer {
     }
 
     static func analyze(url: URL, kind: SourceKind) -> Result {
+        var r = analyzeKind(url: url, kind: kind)
+        switch r.payloads.map(\.restart).max() ?? .none {
+        case .none: break
+        case .logout: r.notes.append(L("Demande de fermer la session après l'installation."))
+        case .restart: r.notes.append(L("Demande de redémarrer le Mac après l'installation."))
+        case .shutdown: r.notes.append(L("Demande d'éteindre le Mac après l'installation."))
+        }
+        return r
+    }
+
+    private static func analyzeKind(url: URL, kind: SourceKind) -> Result {
         guard FileManager.default.fileExists(atPath: url.path) else {
             return Result(state: .unsupported(L("Fichier introuvable")))
         }
@@ -261,6 +272,7 @@ enum Analyzer {
         var distRefs: [PkgRef] = []
         if let doc = try? XMLDocument(contentsOf: dir.appendingPathComponent("Distribution")),
            let root = doc.rootElement() {
+            p.restart = max(p.restart, restartAction(distribution: root))
             if let title = root.elements(forName: "title").first?.stringValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
                !title.isEmpty, title.range(of: "^[A-Z0-9_.-]+$", options: .regularExpression) == nil {
@@ -286,6 +298,7 @@ enum Analyzer {
                   let root = doc.rootElement(),
                   let id = root.attribute(forName: "identifier")?.stringValue else { continue }
             refs.append(PkgRef(id: id, version: root.attribute(forName: "version")?.stringValue ?? ""))
+            p.restart = max(p.restart, restartAction(packageInfo: root))
             let location = root.attribute(forName: "install-location")?.stringValue ?? "/"
             for node in (try? root.nodes(forXPath: ".//bundle[@CFBundleShortVersionString]")) ?? [] {
                 guard let b = node as? XMLElement, (b.parent as? XMLElement)?.name != "bundle",
@@ -340,6 +353,18 @@ enum Analyzer {
             }
         }
         return p
+    }
+
+    /// Les `pkg-ref` d'un fichier Distribution peuvent porter `onConclusion`, à n'importe quelle profondeur.
+    static func restartAction(distribution root: XMLElement) -> RestartAction {
+        let refs = (try? root.nodes(forXPath: ".//pkg-ref[@onConclusion]")) ?? []
+        return refs.compactMap { ($0 as? XMLElement)?.attribute(forName: "onConclusion")?.stringValue }
+            .map(RestartAction.init(declared:)).max() ?? .none
+    }
+
+    /// Un PackageInfo déclare `postinstall-action` sur son élément racine.
+    static func restartAction(packageInfo root: XMLElement) -> RestartAction {
+        RestartAction(declared: root.attribute(forName: "postinstall-action")?.stringValue ?? "")
     }
 
     private static func installedPkgVersion(_ id: String) -> String? {

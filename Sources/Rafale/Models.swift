@@ -37,6 +37,33 @@ enum Trust: Int {
     }
 }
 
+/// Ce qu'un paquet demande une fois installé, du plus léger au plus lourd.
+enum RestartAction: Int, Comparable {
+    case none, logout, restart, shutdown
+
+    static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+
+    /// Valeur de `onConclusion` (fichier Distribution) ou de `postinstall-action` (PackageInfo).
+    /// « RecommendRestart » compte comme un redémarrage : l'installeur d'Apple le propose aussi.
+    init(declared value: String) {
+        switch value.lowercased() {
+        case "requirelogout", "logout": self = .logout
+        case "requirerestart", "recommendrestart", "restart": self = .restart
+        case "requireshutdown", "shutdown": self = .shutdown
+        default: self = .none
+        }
+    }
+
+    /// Ligne de `installer` qui annonce la même chose, au cas où le paquet ne l'a pas déclaré.
+    init(installerLine line: String) {
+        let l = line.lowercased()
+        if l.contains("requires restarting") || l.contains("requires a restart") { self = .restart }
+        else if l.contains("requires shutting down") || l.contains("requires a shutdown") { self = .shutdown }
+        else if l.contains("requires logging out") || l.contains("requires a logout") { self = .logout }
+        else { self = .none }
+    }
+}
+
 struct PkgRef: Hashable {
     var id: String
     var version: String
@@ -61,6 +88,7 @@ struct Payload: Identifiable {
     var hasScripts = false
     var packages: [PkgRef] = []
     var destination = "/"
+    var restart: RestartAction = .none
 }
 
 enum ItemState: Equatable {
@@ -150,6 +178,8 @@ final class QueueItem: ObservableObject, Identifiable {
     }
 
     var installSize: Int64 { payloads.reduce(0) { $0 + $1.sizeBytes } }
+
+    var restart: RestartAction { payloads.map(\.restart).max() ?? .none }
 
     var typeLabel: String {
         let src = kind.rawValue.uppercased()

@@ -12,6 +12,8 @@ final class BatchRunner {
         var skipped = 0
         var scripts = 0
         var scriptsFailed = 0
+        /// Ce que les paquets installés demandent pour finir : fermer la session, redémarrer…
+        var restart: RestartAction = .none
     }
 
     private struct RootStep {
@@ -54,6 +56,8 @@ final class BatchRunner {
 
     private let stopFlag = Scratch.base.appendingPathComponent("stop-\(UUID().uuidString.prefix(8))")
     private(set) var stopping = false
+    /// Redémarrages annoncés par `installer` pendant le lot, par élément.
+    private var announced: [ObjectIdentifier: RestartAction] = [:]
 
     /// Laisse l'opération en cours se terminer, puis n'en lance plus d'autre.
     func stop() {
@@ -179,6 +183,7 @@ final class BatchRunner {
             switch item.state {
             case .done:
                 outcome.done += 1
+                outcome.restart = max(outcome.restart, item.restart, announced[ObjectIdentifier(item)] ?? .none)
                 for i in item.payloads.indices {
                     item.payloads[i].installedVersion = item.payloads[i].version
                     item.payloads[i].comparison = .same
@@ -380,6 +385,10 @@ final class BatchRunner {
                     } else if line.hasPrefix("installer:STATUS:") {
                         continue
                     } else if !line.isEmpty {
+                        let asked = RestartAction(installerLine: line)
+                        if asked != .none {
+                            announced[ObjectIdentifier(item)] = max(announced[ObjectIdentifier(item)] ?? .none, asked)
+                        }
                         let clean = line.hasPrefix("installer: ") ? String(line.dropFirst(11)) : line
                         lastLine = clean
                         item.log += clean + "\n"
