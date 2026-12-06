@@ -201,11 +201,90 @@ enum Analyzer {
         } else if !pkgs.isEmpty {
             r.payloads = pkgs.map { inspectPkg($0, relative: prefix + $0.lastPathComponent) }
         } else if let installer = apps.first {
-            r.state = .manual(L("Installeur interactif : ouvert à la fin du lot"))
-            r.notes.append(L("Contient « %@ », à lancer à la main.", installer.lastPathComponent))
+            // Beaucoup d'« installeurs » ne font que poser un paquet ou une app qu'ils transportent.
+            let inner = apps.lazy.compactMap { app in embedded(in: app).map { (app, $0) } }.first
+            if let hit = inner {
+                let (wrapper, found) = hit
+                let base = prefix + wrapper.lastPathComponent + "/"
+                r.payloads = found.pkgs.isEmpty
+                    ? found.apps.map { inspectApp($0, relative: base + $0.relativePath(from: wrapper)) }
+                    : found.pkgs.map { inspectPkg($0, relative: base + $0.relativePath(from: wrapper)) }
+                r.notes.append(L("Tiré de « %@ » : installé sans ouvrir l'assistant.", wrapper.lastPathComponent))
+            } else {
+                r.state = .manual(L("Installeur interactif : ouvert à la fin du lot"))
+                r.notes.append(L("Contient « %@ », à lancer à la main.", installer.lastPathComponent))
+            }
         } else {
             r.state = .unsupported(L("Rien d'installable trouvé"))
         }
+    }
+
+    // MARK: Contenu d'un installeur
+
+    struct Embedded {
+        var pkgs: [URL] = []
+        var apps: [URL] = []
+    }
+
+    /// Paquets et apps transportés par un installeur `.app`, qu'on peut installer sans lancer celui-ci.
+    /// Les paquets peuvent être n'importe où dans `Contents` ; une app n'est retenue que dans
+    /// `Contents/Resources`, et seulement si elle est seule ou porte le nom du produit, pour ne pas
+    /// prendre un utilitaire interne pour l'app à installer.
+    static func embedded(in installer: URL) -> Embedded? {
+        let contents = installer.appendingPathComponent("Contents")
+        let resources = contents.appendingPathComponent("Resources").standardizedFileURL.path + "/"
+        let fm = FileManager.default
+        guard let walker = fm.enumerator(at: contents, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                                         options: [.skipsHiddenFiles]) else { return nil }
+        var found = Embedded()
+        var apps: [URL] = []
+        for case let url as URL in walker {
+            let ext = url.pathExtension.lowercased()
+            let name = url.lastPathComponent.lowercased()
+            let uninstaller = name.contains("uninstall") || name.contains("désinstall") || name.contains("desinstall")
+            switch ext {
+            case "pkg", "mpkg":
+                walker.skipDescendants()
+                if !uninstaller { found.pkgs.append(url) }
+            case "app":
+                walker.skipDescendants()
+                let inResources = url.standardizedFileURL.path.hasPrefix(resources)
+                let installerLike = name.contains("install") || name.contains("setup")
+                if inResources, !uninstaller, !installerLike,
+                   fm.fileExists(atPath: url.appendingPathComponent("Contents/Info.plist").path) {
+                    apps.append(url)
+                }
+            case "framework", "bundle", "plugin", "appex", "xpc", "kext", "dylib", "lproj", "nib", "storyboardc":
+                walker.skipDescendants()
+            default:
+                if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                    walker.skipDescendants()
+                }
+            }
+        }
+        if apps.count == 1 {
+            found.apps = apps
+        } else {
+            let product = productName(of: installer)
+            if !product.isEmpty {
+                found.apps = apps.filter {
+                    $0.deletingPathExtension().lastPathComponent.lowercased().hasPrefix(product)
+                }
+            }
+        }
+        let sort: (URL, URL) -> Bool = { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        found.pkgs.sort(by: sort)
+        found.apps.sort(by: sort)
+        return found.pkgs.isEmpty && found.apps.isEmpty ? nil : found
+    }
+
+    /// « MAP-1.2.1-installer » → « map », « Install Foo Pro » → « foo pro ».
+    static func productName(of installer: URL) -> String {
+        var s = installer.deletingPathExtension().lastPathComponent.lowercased()
+        for word in ["installer", "install", "setup"] { s = s.replacingOccurrences(of: word, with: " ") }
+        s = s.replacingOccurrences(of: "[0-9]+(\\.[0-9]+)*", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "[-_ .]+", with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespaces)
     }
 
     // MARK: Apps
@@ -471,5 +550,15 @@ enum Analyzer {
             if folder != archive { try? FileManager.default.removeItem(at: folder) }
         }
         return text.isEmpty ? L("Ce paquet n'exécute aucun script.") : text
+    }
+}
+
+extension URL {
+    /// Chemin de cette URL sous `base`, sans `/` de tête.
+    func relativePath(from base: URL) -> String {
+        let root = base.standardizedFileURL.path
+        let full = standardizedFileURL.path
+        guard full.hasPrefix(root + "/") else { return lastPathComponent }
+        return String(full.dropFirst(root.count + 1))
     }
 }

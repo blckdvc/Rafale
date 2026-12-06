@@ -39,6 +39,7 @@
 "Cocher" = "Check";
 "Composants" = "Components";
 "Contient « %@ », à lancer à la main." = "Contains “%@”, to be run by hand.";
+"Tiré de « %@ » : installé sans ouvrir l'assistant." = "Taken from “%@”: installed without opening its assistant.";
 "Copie de %@…" = "Copying %@…";
 "Copié dans %@" = "Copied to %@";
 "Décidée par le paquet" = "Decided by the package";
