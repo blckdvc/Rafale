@@ -206,6 +206,32 @@ final class AnalyzerTests: XCTestCase {
         XCTAssertTrue(found.pkgs.isEmpty)
     }
 
+    func testDiskImageWithAnInstallBuilderInstaller() throws {
+        let src = dir.appendingPathComponent("ob1")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let installer = try installerApp("MAP-1.2.1-installer", in: src)
+        let info: NSDictionary = ["CFBundleIdentifier": "com.example.rafale.tests.ob1", "CFBundleName": "Oberheim OB-1",
+                                  "CFBundleShortVersionString": "1.2.1", "CFBundleExecutable": "installbuilder.sh"]
+        try info.write(to: installer.appendingPathComponent("Contents/Info.plist"))
+        let launcher = installer.appendingPathComponent("Contents/MacOS/installbuilder.sh")
+        try "#!/bin/sh\nexit 0\n".write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
+        try Data("payload".utf8).write(to: installer.appendingPathComponent("Contents/Resources/osx-arm64.dat"))
+        XCTAssertTrue(Analyzer.isInstallBuilder(installer))
+        XCTAssertNil(Analyzer.embedded(in: installer), "its .dat files are nothing Rafale can install itself")
+
+        let r = Analyzer.analyze(url: try diskImage(of: src, name: "OB1"), kind: .dmg)
+        XCTAssertEqual(r.state, .ready, "run silently rather than by hand")
+        let p = try XCTUnwrap(r.payloads.first)
+        XCTAssertEqual(r.payloads.count, 1)
+        XCTAssertEqual(p.kind, .installBuilder)
+        XCTAssertEqual(p.relativePath, "MAP-1.2.1-installer.app")
+        XCTAssertEqual(p.name, "Oberheim OB-1")
+        XCTAssertEqual(p.version, "1.2.1")
+        XCTAssertEqual(p.comparison, .unknown)
+        XCTAssertEqual(Analyzer.installBuilderArguments, ["--mode", "unattended", "--unattendedmodeui", "none"])
+    }
+
     func testProductNameOfAnInstaller() {
         func name(_ s: String) -> String { Analyzer.productName(of: URL(fileURLWithPath: "/tmp/\(s).app")) }
         XCTAssertEqual(name("MAP-1.2.1-installer"), "map")

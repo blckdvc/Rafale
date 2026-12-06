@@ -210,6 +210,10 @@ enum Analyzer {
                     ? found.apps.map { inspectApp($0, relative: base + $0.relativePath(from: wrapper)) }
                     : found.pkgs.map { inspectPkg($0, relative: base + $0.relativePath(from: wrapper)) }
                 r.notes.append(L("Tiré de « %@ » : installé sans ouvrir l'assistant.", wrapper.lastPathComponent))
+            } else if let builder = apps.first(where: isInstallBuilder) {
+                // InstallBuilder sait s'installer sans assistant ; en cas d'échec on l'ouvre à la main.
+                r.payloads = [inspectInstallBuilder(builder, relative: prefix + builder.lastPathComponent)]
+                r.notes.append(L("Installeur InstallBuilder : lancé sans assistant, ouvert à la main s'il refuse."))
             } else {
                 r.state = .manual(L("Installeur interactif : ouvert à la fin du lot"))
                 r.notes.append(L("Contient « %@ », à lancer à la main.", installer.lastPathComponent))
@@ -276,6 +280,37 @@ enum Analyzer {
         found.pkgs.sort(by: sort)
         found.apps.sort(by: sort)
         return found.pkgs.isEmpty && found.apps.isEmpty ? nil : found
+    }
+
+    /// Installeur fait avec InstallBuilder (VMware/Broadcom) : un lanceur `installbuilder.sh`
+    /// qui choisit le binaire de l'architecture, et accepte `--mode unattended`.
+    static func isInstallBuilder(_ app: URL) -> Bool {
+        FileManager.default.isExecutableFile(atPath: installBuilderLauncher(app).path)
+    }
+
+    static func installBuilderLauncher(_ app: URL) -> URL {
+        app.appendingPathComponent("Contents/MacOS/installbuilder.sh")
+    }
+
+    /// Arguments du mode silencieux : aucune fenêtre, aucune question.
+    static let installBuilderArguments = ["--mode", "unattended", "--unattendedmodeui", "none"]
+
+    static func inspectInstallBuilder(_ url: URL, relative: String) -> Payload {
+        let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
+        var name = (info?["CFBundleDisplayName"] as? String) ?? (info?["CFBundleName"] as? String) ?? ""
+        if name.isEmpty || name.lowercased().contains("installbuilder") {
+            name = url.deletingPathExtension().lastPathComponent
+        }
+        var p = Payload(kind: .installBuilder, relativePath: relative, name: name)
+        p.identifier = info?["CFBundleIdentifier"] as? String ?? ""
+        p.version = info?["CFBundleShortVersionString"] as? String ?? info?["CFBundleVersion"] as? String ?? ""
+        p.destination = ""
+        let du = Shell.run("/usr/bin/du", ["-sk", url.path]).out
+        p.sizeBytes = (Int64(du.split(separator: "\t").first ?? "") ?? 0) * 1024
+        (p.trust, p.trustDetail) = assess(url, type: "execute")
+        // L'installeur seul sait où il pose ses fichiers : pas de version en place à comparer.
+        p.comparison = .unknown
+        return p
     }
 
     /// « MAP-1.2.1-installer » → « map », « Install Foo Pro » → « foo pro ».

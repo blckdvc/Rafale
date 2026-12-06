@@ -183,3 +183,6 @@
 "Un paquet du lot le demande. Les apps ouvertes pourront enregistrer leurs documents avant." = "A package in the batch requires it. Open apps get a chance to save their documents first.";
 "Plus tard" = "Later";
 "macOS a refusé la demande" = "macOS refused the request";
+"Installeur InstallBuilder : lancé sans assistant, ouvert à la main s'il refuse." = "InstallBuilder installer: run without its assistant, opened by hand if it refuses.";
+"Décidée par l'installeur" = "Decided by the installer";
+"Mode silencieux refusé : installeur ouvert pour finir à la main." = "Silent mode refused: installer opened to finish by hand.";

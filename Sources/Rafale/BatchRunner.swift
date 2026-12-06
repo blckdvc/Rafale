@@ -111,6 +111,14 @@ final class BatchRunner {
                     steps.append(RootStep(item: item, payloadID: p.id, label: p.name, command:
                         "/usr/sbin/installer -verboseR \(untrusted)-pkg \(shellQuote(src.path)) -target /"))
                     needsRoot = true
+                case .installBuilder:
+                    // stdin fermé : une question posée malgré tout échoue au lieu d'attendre.
+                    // Au bout de 30 minutes, perl coupe un installeur resté bloqué sur une fenêtre.
+                    let launcher = Analyzer.installBuilderLauncher(src).path
+                    let args = Analyzer.installBuilderArguments.joined(separator: " ")
+                    steps.append(RootStep(item: item, payloadID: p.id, label: p.name, command:
+                        "/usr/bin/perl -e 'alarm 1800; exec @ARGV' \(shellQuote(launcher)) \(args) < /dev/null"))
+                    needsRoot = true
                 case .app:
                     if !p.identifier.isEmpty, !(await quit(p.identifier, allowed: quitRunningApps)) {
                         failure = L("App ouverte : quittez-la puis relancez")
@@ -197,7 +205,13 @@ final class BatchRunner {
             }
         }
         // Les installeurs interactifs ne s'automatisent pas : on les ouvre, à l'utilisateur de jouer.
-        if !stopping { manual.forEach { NSWorkspace.shared.open($0.url) } }
+        // Un installeur InstallBuilder qui a refusé le mode silencieux suit le même chemin.
+        let refusedSilent = items.filter { item in
+            if case .failed = item.state { return item.payloads.contains { $0.kind == .installBuilder } }
+            return false
+        }
+        refusedSilent.forEach { $0.log += L("Mode silencieux refusé : installeur ouvert pour finir à la main.") + "\n" }
+        if !stopping { (manual + refusedSilent).forEach { NSWorkspace.shared.open($0.url) } }
         try? FileManager.default.removeItem(at: stopFlag)
         return outcome
     }
