@@ -23,27 +23,78 @@ final class BatchRunner {
         let command: String
         /// Étape de script : s'exécute seulement si les étapes `requires` ont réussi.
         var script: ScriptRun?
+        /// Laquelle des exécutions du script.
+        var invocation = 0
         var requires: [Int] = []
     }
 
-    /// Un script et les installeurs du lot qui le portent : il s'exécute une seule fois pour tous.
+    /// Un script et les installeurs du lot qui le portent : ses exécutions tournent une seule
+    /// fois pour tous, dans l'ordre, et chacune attend que les précédentes aient réussi.
     private final class ScriptRun {
         let url: URL
         var items: [QueueItem]
-        var state: ScriptState = .waiting { didSet { items.forEach { $0.scriptState = state } } }
+        private(set) var invocations: [ScriptInvocation] = []
+        private(set) var states: [ScriptState] = []
 
         init(url: URL, items: [QueueItem]) {
             self.url = url
             self.items = items
         }
 
+        func start(_ list: [ScriptInvocation]) {
+            invocations = list
+            states = Array(repeating: .waiting, count: list.count)
+            publish()
+        }
+
+        func set(_ i: Int, _ state: ScriptState) {
+            states[i] = state
+            publish()
+        }
+
+        /// État d'ensemble, celui qu'affichent les installeurs : un échec l'emporte, puis ce qui tourne.
+        var state: ScriptState {
+            if let failure = states.first(where: { if case .failed = $0 { return true } else { return false } }) {
+                return failure
+            }
+            if states.contains(.running) { return .running }
+            if states.allSatisfy({ $0 == .waiting }) { return .waiting }
+            if states.allSatisfy({ $0 == .done }) { return .done }
+            return states.contains(.waiting) ? .running : .skipped
+        }
+
+        private func publish() {
+            let s = state
+            items.forEach { $0.scriptState = s }
+        }
+
         func log(_ text: String) { items.forEach { $0.scriptLog += text } }
+
+        private func who(_ i: Int) -> String { invocations[i].root ? "root" : L("utilisateur") }
+
+        /// « root : --option » ou « utilisateur : --option ».
+        private func title(_ i: Int) -> String {
+            invocations[i].arguments.isEmpty ? who(i) : L("%@ : %@", who(i), invocations[i].arguments)
+        }
+
+        /// En-tête dans la sortie quand le script tourne plusieurs fois.
+        func announce(_ i: Int) {
+            guard invocations.count > 1 else { return }
+            let before = items.first?.scriptLog ?? ""
+            log((before.isEmpty || before.hasSuffix("\n\n") ? "" : "\n") + "▸ " + title(i) + "\n")
+        }
+
+        /// Échec d'une exécution ; quand il y en a plusieurs, le message dit laquelle.
+        func failure(_ i: Int, _ message: String) -> ScriptState {
+            invocations.count > 1 ? .failed(L("%@ : %@", who(i), message)) : .failed(message)
+        }
 
         /// Tous ses installeurs doivent avoir abouti (ou attendre encore l'étape root).
         func blocked() -> Bool {
             guard let culprit = items.first(where: { $0.state != .done && $0.state != .waiting }) else { return false }
             log(L("« %@ » n'a pas été installé : script non exécuté.", culprit.displayName) + "\n")
-            state = .skipped
+            states = states.map { _ in .skipped }
+            publish()
             return true
         }
     }
@@ -72,11 +123,11 @@ final class BatchRunner {
     }
 
     func run(_ items: [QueueItem], manual: [QueueItem], quitRunningApps: Bool, trashSources: Bool,
-             userScripts: Set<String>, scriptArgs: [String: String]) async -> Outcome {
-        func asRoot(_ run: ScriptRun) -> Bool { !userScripts.contains(run.url.path) }
-        func command(_ run: ScriptRun) -> String {
-            PostScript.command(for: run.url, installed: run.items,
-                               arguments: PostScript.words(scriptArgs[run.url.path] ?? ""), root: asRoot(run))
+             scriptRuns: [String: [ScriptInvocation]]) async -> Outcome {
+        func command(_ run: ScriptRun, _ i: Int) -> String {
+            let invocation = run.invocations[i]
+            return PostScript.command(for: run.url, installed: run.items,
+                                      arguments: PostScript.words(invocation.arguments), root: invocation.root)
         }
 
         var containers: [UUID: Container] = [:]
@@ -90,7 +141,9 @@ final class BatchRunner {
             if let run = runs.first(where: { $0.url == url }) { run.items.append(item) }
             else { runs.append(ScriptRun(url: url, items: [item])) }
         }
-        runs.forEach { $0.state = .waiting }
+        for run in runs {
+            run.start(PostScript.ordered(scriptRuns[run.url.path] ?? PostScript.defaultInvocations))
+        }
 
         for item in items {
             if stopping { item.state = .skipped; continue }
@@ -151,13 +204,20 @@ final class BatchRunner {
         }
 
         // Scripts en administrateur : dans le même script root, donc la même demande de mot de passe.
-        for run in runs where asRoot(run) && !stopping {
-            if run.blocked() { continue }
-            steps.append(RootStep(item: run.items[0], payloadID: run.items[0].id, label: run.url.lastPathComponent,
-                                  command: command(run), script: run,
-                                  requires: steps.indices.filter { i in
-                                      steps[i].script == nil && run.items.contains { $0 === steps[i].item }
-                                  }))
+        // Chaque exécution root attend les installations du script et l'exécution précédente.
+        for run in runs where !stopping {
+            let roots = run.invocations.indices.filter { run.invocations[$0].root }
+            if roots.isEmpty || run.blocked() { continue }
+            let installs = steps.indices.filter { i in
+                steps[i].script == nil && run.items.contains { $0 === steps[i].item }
+            }
+            var previous: [Int] = []
+            for i in roots {
+                steps.append(RootStep(item: run.items[0], payloadID: run.items[0].id, label: run.url.lastPathComponent,
+                                      command: command(run, i), script: run, invocation: i,
+                                      requires: installs + previous))
+                previous = [steps.count - 1]
+            }
         }
 
         if !steps.isEmpty {
@@ -171,20 +231,30 @@ final class BatchRunner {
         let all = Array(containers.values)
         await bg { all.forEach { $0.close() } }
 
-        for run in runs where run.state == .waiting && !asRoot(run) && !stopping {
-            if run.blocked() { continue }
-            run.state = .running
-            let (status, output) = await runStreaming(command(run), into: run)
-            run.items.forEach { $0.scriptLog = output }
-            run.state = status == 0 ? .done : .failed(Self.lastLine(output) ?? L("Échec (code %d)", Int(status)))
+        // Exécutions en utilisateur, après celles en root, si tout ce qui précède a réussi.
+        for run in runs where !stopping {
+            let users = run.invocations.indices.filter { !run.invocations[$0].root }
+            guard let first = users.first, run.states[first] == .waiting, !run.blocked() else { continue }
+            for i in users {
+                if stopping || run.states[..<i].contains(where: { $0 != .done }) { break }
+                run.announce(i)
+                run.set(i, .running)
+                let before = run.items.first?.scriptLog ?? ""
+                let (status, output) = await runStreaming(command(run, i), into: run)
+                run.items.forEach { $0.scriptLog = before + output }
+                run.set(i, status == 0 ? .done
+                        : run.failure(i, Self.lastLine(output) ?? L("Échec (code %d)", Int(status))))
+            }
         }
 
         var outcome = Outcome()
         for run in runs {
-            switch run.state {
-            case .done: outcome.scripts += 1
-            case .failed: outcome.scriptsFailed += 1
-            default: run.state = .skipped
+            for i in run.states.indices {
+                switch run.states[i] {
+                case .done: outcome.scripts += 1
+                case .failed: outcome.scriptsFailed += 1
+                default: run.set(i, .skipped)
+                }
             }
         }
         for item in items {
@@ -360,15 +430,18 @@ final class BatchRunner {
                     current = Int(line.dropFirst(8))
                     lastLine = ""
                     if let i = current {
-                        if let run = steps[i].script { run.state = .running }
+                        if let run = steps[i].script {
+                            run.announce(steps[i].invocation)
+                            run.set(steps[i].invocation, .running)
+                        }
                         else { steps[i].item.state = .running(0, steps[i].label) }
                     }
                 } else if line.hasPrefix("@@END ") {
                     let parts = line.split(separator: " ")
                     guard parts.count == 3, let i = Int(parts[1]), let code = Int(parts[2]) else { continue }
                     if let run = steps[i].script {
-                        run.state = code == 0 ? .done : code == 130 ? .skipped
-                            : .failed(lastLine.isEmpty ? L("Échec (code %d)", code) : lastLine)
+                        run.set(steps[i].invocation, code == 0 ? .done : code == 130 ? .skipped
+                            : run.failure(steps[i].invocation, lastLine.isEmpty ? L("Échec (code %d)", code) : lastLine))
                         current = nil
                         continue
                     }
@@ -425,9 +498,13 @@ final class BatchRunner {
             if refused { step.item.log += L("Autorisation administrateur refusée.") + "\n" }
         }
         for step in steps {
-            guard let run = step.script, run.state == .waiting || run.state == .running else { continue }
-            if refused { run.log(L("Autorisation administrateur refusée.") + "\n") }
-            run.state = refused || result.ok ? .skipped : .failed(L("Interrompu"))
+            guard let run = step.script else { continue }
+            let state = run.states[step.invocation]
+            guard state == .waiting || state == .running else { continue }
+            if refused && step.invocation == run.invocations.firstIndex(where: \.root) {
+                run.log(L("Autorisation administrateur refusée.") + "\n")
+            }
+            run.set(step.invocation, refused || result.ok ? .skipped : run.failure(step.invocation, L("Interrompu")))
         }
         try? FileManager.default.removeItem(at: dir)
     }

@@ -422,18 +422,7 @@ struct ScriptPanel: View {
         row("Interpréteur", DemoData.isEnabled ? "/bin/bash" : PostScript.interpreter(for: script).joined(separator: " "))
         row("Exécution", items.count > 1 ? L("Une seule fois, après toutes les installations, si celles du groupe réussissent")
                                          : L("Après toutes les installations, si celle-ci réussit"))
-        VStack(alignment: .leading, spacing: 2 * zoom) {
-            Text(L("Arguments")).font(.system(size: 10.5 * zoom)).foregroundStyle(.secondary)
-            TextField(L("--option valeur \"avec espaces\""),
-                      text: Binding(get: { model.arguments(for: script) }, set: { model.setArguments($0, for: script) }))
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11 * zoom, design: .monospaced))
-                .disabled(model.running)
-        }
-        Toggle(L("Exécuter en administrateur (root)"),
-               isOn: Binding(get: { model.runsAsRoot(script) }, set: { model.setRoot($0, for: script) }))
-            .toggleStyle(.checkbox)
-            .disabled(model.running)
+        invocationList
         HStack {
             Button(source == nil ? L("Lire le script") : L("Masquer")) {
                 if source != nil { source = nil }
@@ -443,6 +432,48 @@ struct ScriptPanel: View {
         }
         if let source { codeBlock(source) }
         ScriptOutput(item: first, zoom: zoom)
+    }
+
+    /// Exécutions du script : chacune avec ses droits et ses arguments.
+    @ViewBuilder private var invocationList: some View {
+        let runs = model.invocations(for: script)
+        ForEach(runs.indices, id: \.self) { i in
+            VStack(alignment: .leading, spacing: 4 * zoom) {
+                HStack(spacing: 6 * zoom) {
+                    Text(runs.count > 1 ? L("Exécution %d", i + 1) : L("Arguments"))
+                        .font(.system(size: 10.5 * zoom)).foregroundStyle(.secondary)
+                    Spacer()
+                    if runs.count > 1 {
+                        Button { model.removeInvocation(at: i, for: script) } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .help(L("Retirer cette exécution"))
+                        .disabled(model.running)
+                    }
+                }
+                TextField(L("--option valeur \"avec espaces\""), text: Binding(
+                    get: { model.invocations(for: script).indices.contains(i) ? model.invocations(for: script)[i].arguments : "" },
+                    set: { model.setArguments($0, at: i, for: script) }))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11 * zoom, design: .monospaced))
+                    .disabled(model.running)
+                Toggle(L("Exécuter en administrateur (root)"), isOn: Binding(
+                    get: { model.invocations(for: script).indices.contains(i) && model.invocations(for: script)[i].root },
+                    set: { model.setRoot($0, at: i, for: script) }))
+                    .toggleStyle(.checkbox)
+                    .disabled(model.running)
+            }
+        }
+        if runs.count > 1 {
+            Text(L("Les exécutions en administrateur passent d'abord, avec la demande de mot de passe du lot, puis celles en utilisateur. Si l'une échoue, les suivantes ne sont pas lancées."))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Button { model.addInvocation(for: script) } label: {
+            Label(L("Ajouter une exécution"), systemImage: "plus")
+        }
+        .disabled(model.running)
     }
 
     private func row(_ title: String, _ value: String) -> some View {

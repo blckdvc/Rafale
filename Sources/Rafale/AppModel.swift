@@ -16,18 +16,12 @@ final class AppModel: ObservableObject {
     @Published var running = false
     @Published var summary: String?
     @Published var lists: [SavedList] = []
-    /// Un script tourne en administrateur, sauf ceux-ci (par chemin) qui tournent en utilisateur.
-    @Published var userScripts: Set<String> = [] {
+    /// Exécutions de chaque script, par chemin. Un script absent tourne une fois, en root,
+    /// sans argument.
+    @Published var scriptRuns: [String: [ScriptInvocation]] = [:] {
         didSet {
             guard !DemoData.isEnabled else { return }
-            UserDefaults.standard.set(userScripts.sorted(), forKey: "userScripts")
-        }
-    }
-    /// Arguments passés à chaque script, par chemin.
-    @Published var scriptArgs: [String: String] = [:] {
-        didSet {
-            guard !DemoData.isEnabled else { return }
-            UserDefaults.standard.set(scriptArgs, forKey: "scriptArgs")
+            UserDefaults.standard.set(try? JSONEncoder().encode(scriptRuns), forKey: "scriptRuns")
         }
     }
     /// Scripts déposés seuls, en attente de l'installeur qu'ils accompagnent.
@@ -66,8 +60,7 @@ final class AppModel: ObservableObject {
                 selection = Set(demo.items.filter { $0.script == script }.map(\.id))
             }
             lists = DemoData.lists
-            userScripts = DemoData.userScripts
-            scriptArgs = DemoData.scriptArgs
+            scriptRuns = DemoData.scriptRuns
             running = DemoData.stage == "running"
             summary = DemoData.summary
             return
@@ -79,8 +72,16 @@ final class AppModel: ObservableObject {
         }
         // La file du dernier lancement revient telle quelle.
         let paths = UserDefaults.standard.stringArray(forKey: "session") ?? []
-        userScripts = Set(UserDefaults.standard.stringArray(forKey: "userScripts") ?? [])
-        scriptArgs = UserDefaults.standard.dictionary(forKey: "scriptArgs") as? [String: String] ?? [:]
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: "scriptRuns"),
+           let saved = try? JSONDecoder().decode([String: [ScriptInvocation]].self, from: data) {
+            scriptRuns = saved
+        } else {
+            scriptRuns = PostScript.migrate(userScripts: defaults.stringArray(forKey: "userScripts") ?? [],
+                                            scriptArgs: defaults.dictionary(forKey: "scriptArgs") as? [String: String] ?? [:])
+            defaults.removeObject(forKey: "userScripts")
+            defaults.removeObject(forKey: "scriptArgs")
+        }
         let scripts = UserDefaults.standard.dictionary(forKey: "sessionScripts") as? [String: String] ?? [:]
         restoring = true
         append(Self.found(paths, scripts: scripts))
@@ -227,16 +228,48 @@ final class AppModel: ObservableObject {
         saveSession()
     }
 
-    func runsAsRoot(_ script: URL) -> Bool { !userScripts.contains(script.path) }
-
-    func setRoot(_ on: Bool, for script: URL) {
-        if on { userScripts.remove(script.path) } else { userScripts.insert(script.path) }
+    func invocations(for script: URL) -> [ScriptInvocation] {
+        scriptRuns[script.path] ?? PostScript.defaultInvocations
     }
 
-    func arguments(for script: URL) -> String { scriptArgs[script.path] ?? "" }
+    /// Range les exécutions dans l'ordre où elles tourneront ; rien n'est gardé pour un
+    /// script resté au réglage par défaut.
+    func setInvocations(_ list: [ScriptInvocation], for script: URL) {
+        let list = PostScript.ordered(list.map { run in
+            var run = run
+            if run.arguments.trimmingCharacters(in: .whitespaces).isEmpty { run.arguments = "" }
+            return run
+        })
+        scriptRuns[script.path] = list.isEmpty || list == PostScript.defaultInvocations ? nil : list
+    }
 
-    func setArguments(_ text: String, for script: URL) {
-        scriptArgs[script.path] = text.trimmingCharacters(in: .whitespaces).isEmpty ? nil : text
+    func setRoot(_ on: Bool, at index: Int, for script: URL) {
+        change(script, at: index) { $0.root = on }
+    }
+
+    func setArguments(_ text: String, at index: Int, for script: URL) {
+        change(script, at: index) { $0.arguments = text }
+    }
+
+    /// Nouvelle exécution : en utilisateur s'il n'y en a pas encore, sinon en root.
+    func addInvocation(for script: URL) {
+        var list = invocations(for: script)
+        list.append(ScriptInvocation(root: !list.allSatisfy(\.root)))
+        setInvocations(list, for: script)
+    }
+
+    func removeInvocation(at index: Int, for script: URL) {
+        var list = invocations(for: script)
+        guard list.count > 1, list.indices.contains(index) else { return }
+        list.remove(at: index)
+        setInvocations(list, for: script)
+    }
+
+    private func change(_ script: URL, at index: Int, _ edit: (inout ScriptInvocation) -> Void) {
+        var list = invocations(for: script)
+        guard list.indices.contains(index) else { return }
+        edit(&list[index])
+        setInvocations(list, for: script)
     }
 
     func analyze(_ item: QueueItem) {
@@ -435,7 +468,7 @@ final class AppModel: ObservableObject {
         let trash = UserDefaults.standard.bool(forKey: "trashSources")
         Task {
             let o = await runner.run(todo, manual: manual, quitRunningApps: quitApps, trashSources: trash,
-                                     userScripts: self.userScripts, scriptArgs: self.scriptArgs)
+                                     scriptRuns: self.scriptRuns)
             self.running = false
             self.runner = nil
             var parts = [L("%d installé(s)", o.done)]

@@ -111,6 +111,35 @@ final class PostScriptTests: XCTestCase {
         XCTAssertFalse(PostScript.command(for: script, installed: []).contains("SUDO_UID="))
     }
 
+    func testCommandTellsTheScriptItsContext() throws {
+        let script = try file("run.sh", "#!/bin/sh\n")
+        XCTAssertTrue(PostScript.command(for: script, installed: [], root: true).contains(shellQuote("RAFALE_RUN=root")))
+        XCTAssertTrue(PostScript.command(for: script, installed: [], root: false).contains(shellQuote("RAFALE_RUN=user")))
+    }
+
+    // MARK: Several runs of one script
+
+    func testRootRunsComeFirstAndKeepTheirOrder() {
+        let list = [ScriptInvocation(root: false, arguments: "u1"), ScriptInvocation(root: true, arguments: "r1"),
+                    ScriptInvocation(root: false, arguments: "u2"), ScriptInvocation(root: true, arguments: "r2")]
+        XCTAssertEqual(PostScript.ordered(list).map(\.arguments), ["r1", "r2", "u1", "u2"])
+    }
+
+    func testOldSettingsBecomeOneRunEach() {
+        let runs = PostScript.migrate(userScripts: ["/a.sh", "/b.sh"],
+                                      scriptArgs: ["/a.sh": "--x", "/c.sh": "--y", "/d.sh": ""])
+        XCTAssertEqual(runs["/a.sh"], [ScriptInvocation(root: false, arguments: "--x")])
+        XCTAssertEqual(runs["/b.sh"], [ScriptInvocation(root: false, arguments: "")])
+        XCTAssertEqual(runs["/c.sh"], [ScriptInvocation(root: true, arguments: "--y")])
+        XCTAssertNil(runs["/d.sh"], "a script left at the default needs no entry")
+    }
+
+    func testInvocationsSurviveJSON() throws {
+        let runs = ["/a.sh": [ScriptInvocation(root: true, arguments: "--sys"), ScriptInvocation(root: false, arguments: "--prefs")]]
+        let back = try JSONDecoder().decode([String: [ScriptInvocation]].self, from: JSONEncoder().encode(runs))
+        XCTAssertEqual(back, runs)
+    }
+
     func testShellQuoteSurvivesTheShell() {
         let tricky = #"a 'b' "c" $d `e`"#
         let r = Shell.run("/bin/sh", ["-c", "printf %s " + shellQuote(tricky)])
