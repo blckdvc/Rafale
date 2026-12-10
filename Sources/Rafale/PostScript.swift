@@ -1,5 +1,12 @@
 import Foundation
 
+/// Une exécution d'un script : avec quels droits, avec quels arguments. Un même script peut
+/// en avoir plusieurs, par exemple une en root puis une en utilisateur.
+struct ScriptInvocation: Codable, Equatable, Hashable {
+    var root = true
+    var arguments = ""
+}
+
 /// Scripts de post-installation : repérés à côté des installeurs au moment du dépôt,
 /// exécutés une fois les installations finies.
 enum PostScript {
@@ -96,13 +103,35 @@ enum PostScript {
         return nil
     }
 
+    /// Par défaut, un script tourne une fois, en root, sans argument.
+    static let defaultInvocations = [ScriptInvocation()]
+
+    /// Ordre d'exécution : d'abord les exécutions root, qui passent dans le lot root et donc sous
+    /// la même demande de mot de passe, puis celles en utilisateur. L'ordre saisi est gardé
+    /// à l'intérieur de chaque contexte.
+    static func ordered(_ list: [ScriptInvocation]) -> [ScriptInvocation] {
+        list.filter(\.root) + list.filter { !$0.root }
+    }
+
+    /// Réglages des versions 0.4 et antérieures (une liste des scripts en utilisateur et des
+    /// arguments par script) traduits en exécutions.
+    static func migrate(userScripts: [String], scriptArgs: [String: String]) -> [String: [ScriptInvocation]] {
+        var out: [String: [ScriptInvocation]] = [:]
+        for path in Set(userScripts).union(scriptArgs.keys) {
+            let run = ScriptInvocation(root: !userScripts.contains(path), arguments: scriptArgs[path] ?? "")
+            if [run] != defaultInvocations { out[path] = [run] }
+        }
+        return out
+    }
+
     /// Ligne de shell qui exécute le script depuis son dossier, avec le contexte du lot.
     /// En root, le script reçoit aussi les variables qu'il aurait sous `sudo`.
     static func command(for script: URL, installed items: [QueueItem], arguments: [String] = [],
                         root: Bool = false) -> String {
         var env = ["PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                    "PYTHONUNBUFFERED=1",
-                   "RAFALE_USER=" + NSUserName()]
+                   "RAFALE_USER=" + NSUserName(),
+                   "RAFALE_RUN=" + (root ? "root" : "user")]
         if root { env += ["SUDO_USER=" + NSUserName(), "SUDO_UID=\(getuid())", "SUDO_GID=\(getgid())"] }
         if let first = items.first { env.append("RAFALE_SOURCE=" + first.url.path) }
         if let app = items.flatMap(\.payloads).first(where: { $0.kind == .app }) {

@@ -44,9 +44,10 @@ enum DemoData {
 
     """
 
-    static let userScripts: Set<String> = [folder + "setup.sh"]
-    static let scriptArgs = [folder + "setup.sh": "--history 200 --launch-at-login",
-                             groupScript: "--team studio"]
+    static let scriptRuns: [String: [ScriptInvocation]] = [
+        folder + "setup.sh": [ScriptInvocation(root: false, arguments: "--history 200 --launch-at-login")],
+        groupScript: [ScriptInvocation(root: true, arguments: "--team studio")],
+    ]
     private static let groupScript = folder + "Wrenfield/register-agent.sh"
 
     static var selectedGroup: URL? {

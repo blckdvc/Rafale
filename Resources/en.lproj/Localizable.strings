@@ -150,6 +150,12 @@
 "Exécution" = "Runs";
 "Après toutes les installations, si celle-ci réussit" = "After every installation, if this one succeeds";
 "Exécuter en administrateur (root)" = "Run as administrator (root)";
+"Exécution %d" = "Run %d";
+"Retirer cette exécution" = "Remove this run";
+"Ajouter une exécution" = "Add a Run";
+"Les exécutions en administrateur passent d'abord, avec la demande de mot de passe du lot, puis celles en utilisateur. Si l'une échoue, les suivantes ne sont pas lancées." = "Runs as administrator go first, under the batch's password prompt, then runs as you. If one fails, the next ones are not started.";
+"utilisateur" = "user";
+"%@ : %@" = "%@: %@";
 "Lire le script" = "Read the Script";
 "Terminé" = "Finished";
 "Échec" = "Failed";
