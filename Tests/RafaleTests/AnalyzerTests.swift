@@ -283,6 +283,23 @@ final class AnalyzerTests: XCTestCase {
         XCTAssertTrue(r.notes.contains { $0.contains("Replicant_3_Installer_v3.app") })
     }
 
+    func testDiskImageWithSeveralInstallersAtItsRoot() throws {
+        let src = dir.appendingPathComponent("bundle")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        for name in ["Ascent", "Traverse"] {
+            let installer = try installerApp("\(name)_Installer_v1", in: src)
+            try pluginZip("\(name).vst3", id: "com.example.rafale.tests.\(name.lowercased())", version: "1.0",
+                          as: "vst3.zip", in: installer.appendingPathComponent("Contents/Resources"))
+        }
+        _ = try installerApp("Replicant_3_Installer_v3", in: src)
+
+        let r = Analyzer.analyze(url: try diskImage(of: src, name: "Several"), kind: .dmg)
+        XCTAssertEqual(r.state, .ready)
+        XCTAssertEqual(r.payloads.map(\.name), ["Ascent (VST3)", "Traverse (VST3)"], "every installer is used, not only the first")
+        XCTAssertTrue(r.openWhenDone, "the one that needs a hand is opened at the end")
+        XCTAssertTrue(r.notes.contains { $0.contains("Replicant_3_Installer_v3.app") })
+    }
+
     func testPluginMembersOfAnArchiveListing() {
         let listing = """
         __MACOSX/
