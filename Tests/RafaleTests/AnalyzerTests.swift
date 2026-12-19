@@ -281,6 +281,38 @@ final class AnalyzerTests: XCTestCase {
         XCTAssertTrue(r.openWhenDone, "Replicant's installer is opened at the end of the batch")
         XCTAssertTrue(r.notes.contains { $0.contains("presets.zip") })
         XCTAssertTrue(r.notes.contains { $0.contains("Replicant_3_Installer_v3.app") })
+
+        // One row per product in the queue.
+        XCTAssertEqual(r.parts.map(\.name), ["Replicant 3", "Traverse"])
+        let replicantPart = r.parts[0], traversePart = r.parts[1]
+        if case .manual = replicantPart.state {} else { XCTFail("Replicant stays a job by hand") }
+        XCTAssertTrue(replicantPart.payloads.isEmpty)
+        XCTAssertEqual(traversePart.state, .ready)
+        XCTAssertEqual(traversePart.payloads.map(\.name), ["Traverse (AU)", "Traverse (VST3)"])
+        XCTAssertTrue(traversePart.notes.contains { $0.contains("presets.zip") })
+        XCTAssertFalse(traversePart.notes.contains { $0.contains("Replicant") })
+
+        let row = QueueItem(url: dir.appendingPathComponent("Audio Damage.dmg"), kind: .dmg)
+        row.part = traversePart.name
+        row.payloads = traversePart.payloads
+        XCTAssertEqual(row.displayName, "Traverse", "the formats of one plug-in share its name")
+    }
+
+    func testDiskImageWithSeveralInstallersAtItsRoot() throws {
+        let src = dir.appendingPathComponent("bundle")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        for name in ["Ascent", "Traverse"] {
+            let installer = try installerApp("\(name)_Installer_v1", in: src)
+            try pluginZip("\(name).vst3", id: "com.example.rafale.tests.\(name.lowercased())", version: "1.0",
+                          as: "vst3.zip", in: installer.appendingPathComponent("Contents/Resources"))
+        }
+        _ = try installerApp("Replicant_3_Installer_v3", in: src)
+
+        let r = Analyzer.analyze(url: try diskImage(of: src, name: "Several"), kind: .dmg)
+        XCTAssertEqual(r.state, .ready)
+        XCTAssertEqual(r.payloads.map(\.name), ["Ascent (VST3)", "Traverse (VST3)"], "every installer is used, not only the first")
+        XCTAssertTrue(r.openWhenDone, "the one that needs a hand is opened at the end")
+        XCTAssertTrue(r.notes.contains { $0.contains("Replicant_3_Installer_v3.app") })
     }
 
     func testPluginMembersOfAnArchiveListing() {

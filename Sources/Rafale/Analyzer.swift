@@ -83,6 +83,17 @@ enum Analyzer {
         var hasLicense = false
         /// Un installeur reste à lancer à la main à côté de ce que Rafale installe lui-même.
         var openWhenDone = false
+        /// Image qui range un produit par dossier : une ligne par produit dans la file.
+        var parts: [Part] = []
+    }
+
+    /// Ce qu'un dossier d'une collection installe, pour sa propre ligne.
+    struct Part {
+        var name: String
+        var payloads: [Payload] = []
+        var notes: [String] = []
+        var state: ItemState = .ready
+        var openWhenDone = false
     }
 
     static func analyze(url: URL, kind: SourceKind) -> Result {
@@ -194,15 +205,19 @@ enum Analyzer {
         let folders = entries.filter(isPlainFolder)
         if case .unsupported = found.state, folders.count > 1 {
             var ready: [Result] = [], manual: [Result] = []
+            var parts: [Part] = []
             for f in folders {
                 var part = Result()
                 scanFolder(visible(f), prefix: prefix + f.lastPathComponent + "/", into: &part)
                 switch part.state {
                 case .ready where !part.payloads.isEmpty: ready.append(part)
                 case .manual: manual.append(part)
-                default: break
+                default: continue
                 }
+                parts.append(Part(name: f.lastPathComponent, payloads: part.payloads, notes: r.notes + part.notes,
+                                  state: part.state, openWhenDone: part.openWhenDone))
             }
+            if parts.count > 1 { r.parts = parts }
             if !ready.isEmpty {
                 found = Result()
                 found.payloads = ready.flatMap(\.payloads)
@@ -237,33 +252,40 @@ enum Analyzer {
             r.payloads = realApps.map { inspectApp($0, relative: prefix + $0.lastPathComponent) }
         } else if !pkgs.isEmpty {
             r.payloads = pkgs.map { inspectPkg($0, relative: prefix + $0.lastPathComponent) }
-        } else if let installer = apps.first {
-            // Beaucoup d'« installeurs » ne font que poser un paquet ou une app qu'ils transportent.
-            let inner = apps.lazy.compactMap { app in embedded(in: app).map { (app, $0) } }.first
-            if let hit = inner {
-                let (wrapper, found) = hit
-                let base = prefix + wrapper.lastPathComponent + "/"
-                if found.pkgs.isEmpty {
-                    let trust = found.plugins.isEmpty ? (Trust.unknown, "") : assess(wrapper, type: "execute")
-                    r.payloads = found.apps.map { inspectApp($0, relative: base + $0.relativePath(from: wrapper)) }
-                        + found.plugins.map {
-                            inspectPlugin($0.archive, member: $0.member,
-                                          relative: base + $0.archive.relativePath(from: wrapper), trust: trust)
-                        }
+        } else if !apps.isEmpty {
+            // Beaucoup d'« installeurs » ne font que poser un paquet, une app ou des plug-ins qu'ils
+            // transportent. Une image peut en réunir plusieurs : chacun est examiné.
+            var byHand: [URL] = []
+            for wrapper in apps {
+                if let found = embedded(in: wrapper) {
+                    let base = prefix + wrapper.lastPathComponent + "/"
+                    if found.pkgs.isEmpty {
+                        let trust = found.plugins.isEmpty ? (Trust.unknown, "") : assess(wrapper, type: "execute")
+                        r.payloads += found.apps.map { inspectApp($0, relative: base + $0.relativePath(from: wrapper)) }
+                            + found.plugins.map {
+                                inspectPlugin($0.archive, member: $0.member,
+                                              relative: base + $0.archive.relativePath(from: wrapper), trust: trust)
+                            }
+                    } else {
+                        r.payloads += found.pkgs.map { inspectPkg($0, relative: base + $0.relativePath(from: wrapper)) }
+                    }
+                    r.notes.append(L("Tiré de « %@ » : installé sans ouvrir l'assistant.", wrapper.lastPathComponent))
+                    if found.pkgs.isEmpty, !found.ignored.isEmpty {
+                        r.notes.append(L("Non installé : %@.", found.ignored.joined(separator: ", ")))
+                    }
+                } else if isInstallBuilder(wrapper) {
+                    // InstallBuilder sait s'installer sans assistant ; en cas d'échec on l'ouvre à la main.
+                    r.payloads.append(inspectInstallBuilder(wrapper, relative: prefix + wrapper.lastPathComponent))
+                    r.notes.append(L("Installeur InstallBuilder : lancé sans assistant, ouvert à la main s'il refuse."))
                 } else {
-                    r.payloads = found.pkgs.map { inspectPkg($0, relative: base + $0.relativePath(from: wrapper)) }
+                    byHand.append(wrapper)
                 }
-                r.notes.append(L("Tiré de « %@ » : installé sans ouvrir l'assistant.", wrapper.lastPathComponent))
-                if found.pkgs.isEmpty, !found.ignored.isEmpty {
-                    r.notes.append(L("Non installé : %@.", found.ignored.joined(separator: ", ")))
-                }
-            } else if let builder = apps.first(where: isInstallBuilder) {
-                // InstallBuilder sait s'installer sans assistant ; en cas d'échec on l'ouvre à la main.
-                r.payloads = [inspectInstallBuilder(builder, relative: prefix + builder.lastPathComponent)]
-                r.notes.append(L("Installeur InstallBuilder : lancé sans assistant, ouvert à la main s'il refuse."))
-            } else {
+            }
+            r.notes += byHand.map { L("Contient « %@ », à lancer à la main.", $0.lastPathComponent) }
+            if r.payloads.isEmpty {
                 r.state = .manual(L("Installeur interactif : ouvert à la fin du lot"))
-                r.notes.append(L("Contient « %@ », à lancer à la main.", installer.lastPathComponent))
+            } else {
+                r.openWhenDone = !byHand.isEmpty
             }
         } else {
             r.state = .unsupported(L("Rien d'installable trouvé"))
