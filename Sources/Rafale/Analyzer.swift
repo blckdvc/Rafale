@@ -83,6 +83,17 @@ enum Analyzer {
         var hasLicense = false
         /// Un installeur reste à lancer à la main à côté de ce que Rafale installe lui-même.
         var openWhenDone = false
+        /// Image qui range un produit par dossier : une ligne par produit dans la file.
+        var parts: [Part] = []
+    }
+
+    /// Ce qu'un dossier d'une collection installe, pour sa propre ligne.
+    struct Part {
+        var name: String
+        var payloads: [Payload] = []
+        var notes: [String] = []
+        var state: ItemState = .ready
+        var openWhenDone = false
     }
 
     static func analyze(url: URL, kind: SourceKind) -> Result {
@@ -194,15 +205,19 @@ enum Analyzer {
         let folders = entries.filter(isPlainFolder)
         if case .unsupported = found.state, folders.count > 1 {
             var ready: [Result] = [], manual: [Result] = []
+            var parts: [Part] = []
             for f in folders {
                 var part = Result()
                 scanFolder(visible(f), prefix: prefix + f.lastPathComponent + "/", into: &part)
                 switch part.state {
                 case .ready where !part.payloads.isEmpty: ready.append(part)
                 case .manual: manual.append(part)
-                default: break
+                default: continue
                 }
+                parts.append(Part(name: f.lastPathComponent, payloads: part.payloads, notes: r.notes + part.notes,
+                                  state: part.state, openWhenDone: part.openWhenDone))
             }
+            if parts.count > 1 { r.parts = parts }
             if !ready.isEmpty {
                 found = Result()
                 found.payloads = ready.flatMap(\.payloads)

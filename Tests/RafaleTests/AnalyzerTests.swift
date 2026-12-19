@@ -281,6 +281,21 @@ final class AnalyzerTests: XCTestCase {
         XCTAssertTrue(r.openWhenDone, "Replicant's installer is opened at the end of the batch")
         XCTAssertTrue(r.notes.contains { $0.contains("presets.zip") })
         XCTAssertTrue(r.notes.contains { $0.contains("Replicant_3_Installer_v3.app") })
+
+        // One row per product in the queue.
+        XCTAssertEqual(r.parts.map(\.name), ["Replicant 3", "Traverse"])
+        let replicantPart = r.parts[0], traversePart = r.parts[1]
+        if case .manual = replicantPart.state {} else { XCTFail("Replicant stays a job by hand") }
+        XCTAssertTrue(replicantPart.payloads.isEmpty)
+        XCTAssertEqual(traversePart.state, .ready)
+        XCTAssertEqual(traversePart.payloads.map(\.name), ["Traverse (AU)", "Traverse (VST3)"])
+        XCTAssertTrue(traversePart.notes.contains { $0.contains("presets.zip") })
+        XCTAssertFalse(traversePart.notes.contains { $0.contains("Replicant") })
+
+        let row = QueueItem(url: dir.appendingPathComponent("Audio Damage.dmg"), kind: .dmg)
+        row.part = traversePart.name
+        row.payloads = traversePart.payloads
+        XCTAssertEqual(row.displayName, "Traverse", "the formats of one plug-in share its name")
     }
 
     func testDiskImageWithSeveralInstallersAtItsRoot() throws {

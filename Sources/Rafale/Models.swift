@@ -92,6 +92,12 @@ struct Payload: Identifiable {
     var restart: RestartAction = .none
     /// Plug-in : chemin du bundle dans le zip désigné par `relativePath`.
     var archiveMember = ""
+
+    /// Nom du produit, sans le format : « Traverse » pour « Traverse.vst3 ».
+    var product: String {
+        guard kind == .plugin, !archiveMember.isEmpty else { return name }
+        return ((archiveMember as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
 }
 
 enum ItemState: Equatable {
@@ -151,6 +157,10 @@ final class QueueItem: ObservableObject, Identifiable {
     var workDir: URL?
     /// Un installeur de la même image reste à finir à la main : on l'ouvre en fin de lot.
     var openWhenDone = false
+    /// Dossier de l'image que cette ligne installe, quand l'image range un produit par dossier.
+    var part: String?
+    /// Nombre de lignes tirées du même fichier : il ne part à la corbeille que si toutes sont installées.
+    var siblings = 1
 
     init(url: URL, kind: SourceKind) {
         self.url = url
@@ -160,7 +170,10 @@ final class QueueItem: ObservableObject, Identifiable {
     }
 
     var displayName: String {
-        guard let first = payloads.first else { return url.deletingPathExtension().lastPathComponent }
+        guard let first = payloads.first else { return part ?? url.deletingPathExtension().lastPathComponent }
+        // Les formats d'un même plug-in (AU, VST3, CLAP, AAX) portent un seul nom.
+        let products = Set(payloads.map { $0.kind == .plugin ? $0.product : $0.name })
+        if products.count == 1, let name = products.first, payloads.count > 1 { return name }
         return payloads.count > 1 ? "\(first.name) +\(payloads.count - 1)" : first.name
     }
 

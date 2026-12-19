@@ -276,20 +276,58 @@ final class AppModel: ObservableObject {
         if DemoData.isEnabled { return }
         item.state = .analyzing
         item.notes = []
-        if let old = item.workDir { try? FileManager.default.removeItem(at: old); item.workDir = nil }
-        let url = item.url, kind = item.kind
+        releaseWorkDir(of: item)
+        let url = item.url, kind = item.kind, wanted = item.part
         analysis.addOperation {
             let r = Analyzer.analyze(url: url, kind: kind)
             DispatchQueue.main.async {
-                item.payloads = r.payloads
-                item.notes = r.notes
                 item.workDir = r.workDir
                 item.hasLicense = r.hasLicense
-                item.openWhenDone = r.openWhenDone
-                item.state = r.state
-                item.enabled = Self.checkedByDefault(item)
+                guard !r.parts.isEmpty else {
+                    item.part = nil
+                    self.apply(Analyzer.Part(name: "", payloads: r.payloads, notes: r.notes, state: r.state,
+                                             openWhenDone: r.openWhenDone), to: item)
+                    return
+                }
+                if let wanted {
+                    // Ligne d'une collection déjà découpée : elle reprend son propre dossier.
+                    let mine = r.parts.first { $0.name == wanted }
+                        ?? Analyzer.Part(name: wanted, state: .unsupported(L("Rien d'installable trouvé")))
+                    self.apply(mine, to: item)
+                    return
+                }
+                // Une ligne par produit : celle-ci prend le premier, les autres suivent juste après.
+                self.apply(r.parts[0], to: item)
+                guard !self.running, let index = self.items.firstIndex(where: { $0 === item }) else { return }
+                let siblings = r.parts.dropFirst().map { part -> QueueItem in
+                    let sibling = QueueItem(url: url, kind: kind)
+                    sibling.script = item.script
+                    sibling.workDir = r.workDir
+                    sibling.hasLicense = r.hasLicense
+                    self.apply(part, to: sibling)
+                    self.watchers[sibling.id] = sibling.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+                    return sibling
+                }
+                (siblings + [item]).forEach { $0.siblings = r.parts.count }
+                self.items.insert(contentsOf: siblings, at: index + 1)
             }
         }
+    }
+
+    private func apply(_ part: Analyzer.Part, to item: QueueItem) {
+        item.part = part.name.isEmpty ? nil : part.name
+        item.payloads = part.payloads
+        item.notes = part.notes
+        item.openWhenDone = part.openWhenDone
+        item.state = part.state
+        item.enabled = Self.checkedByDefault(item)
+    }
+
+    /// Une archive extraite peut servir à plusieurs lignes : on ne l'efface qu'avec la dernière.
+    private func releaseWorkDir(of item: QueueItem) {
+        guard let dir = item.workDir else { return }
+        item.workDir = nil
+        if !items.contains(where: { $0 !== item && $0.workDir == dir }) { try? FileManager.default.removeItem(at: dir) }
     }
 
     /// Réglage : ne plus écarter ni signaler ce que Gatekeeper refuserait.
@@ -309,8 +347,11 @@ final class AppModel: ObservableObject {
 
     func remove(_ ids: Set<UUID>) {
         guard !running, !ids.isEmpty else { return }
-        for item in items where ids.contains(item.id) {
-            if let dir = item.workDir { try? FileManager.default.removeItem(at: dir) }
+        let leaving = items.filter { ids.contains($0.id) }
+        for item in leaving {
+            if let dir = item.workDir, !items.contains(where: { !ids.contains($0.id) && $0.workDir == dir }) {
+                try? FileManager.default.removeItem(at: dir)
+            }
             watchers[item.id] = nil
         }
         items.removeAll { ids.contains($0.id) }

@@ -130,7 +130,8 @@ final class BatchRunner {
                                       arguments: PostScript.words(invocation.arguments), root: invocation.root)
         }
 
-        var containers: [UUID: Container] = [:]
+        // Les lignes tirées d'une même image partagent un seul montage.
+        var containers: [String: Container] = [:]
         var steps: [RootStep] = []
         items.forEach { $0.state = .waiting; $0.log = "" }
 
@@ -148,11 +149,16 @@ final class BatchRunner {
         for item in items {
             if stopping { item.state = .skipped; continue }
             item.state = .running(-1, L("Ouverture…"))
-            guard let c = await bg({ Container.open(item) }) else {
+            let key = item.url.standardizedFileURL.path
+            var opened = containers[key]
+            if opened == nil {
+                opened = await bg({ Container.open(item) })
+                containers[key] = opened
+            }
+            guard let c = opened else {
                 item.state = .failed(L("Impossible d'ouvrir le fichier"))
                 continue
             }
-            containers[item.id] = c
             var failure: String?
             var needsRoot = false
 
@@ -276,7 +282,11 @@ final class BatchRunner {
                     item.payloads[i].installedVersion = item.payloads[i].version
                     item.payloads[i].comparison = .same
                 }
-                if trashSources { try? FileManager.default.trashItem(at: item.url, resultingItemURL: nil) }
+                // Une image découpée en plusieurs lignes ne part que si toutes viennent d'être installées.
+                let done = items.filter { $0.url == item.url && $0.state == .done }
+                if trashSources, done.count >= item.siblings, done.last === item {
+                    try? FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
+                }
             case .failed:
                 outcome.failed += 1
             default:
