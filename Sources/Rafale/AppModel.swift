@@ -285,6 +285,7 @@ final class AppModel: ObservableObject {
                 item.notes = r.notes
                 item.workDir = r.workDir
                 item.hasLicense = r.hasLicense
+                item.openWhenDone = r.openWhenDone
                 item.state = r.state
                 item.enabled = Self.checkedByDefault(item)
             }

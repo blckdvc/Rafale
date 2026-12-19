@@ -232,6 +232,71 @@ final class AnalyzerTests: XCTestCase {
         XCTAssertEqual(Analyzer.installBuilderArguments, ["--mode", "unattended", "--unattendedmodeui", "none"])
     }
 
+    /// Zips a bundle the way Audio Damage ships its plug-ins: one archive per format, the bundle at its root.
+    private func pluginZip(_ bundle: String, id: String, version: String, as zipName: String, in folder: URL) throws {
+        let stage = dir.appendingPathComponent("stage-\(UUID().uuidString)")
+        let contents = stage.appendingPathComponent(bundle).appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
+        let info: NSDictionary = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version, "CFBundleVersion": version]
+        try info.write(to: contents.appendingPathComponent("Info.plist"))
+        try run("/usr/bin/ditto", ["-c", "-k", "--keepParent", stage.appendingPathComponent(bundle).path,
+                                   folder.appendingPathComponent(zipName).path])
+    }
+
+    func testDiskImageOfInstallersThatCarryPluginZips() throws {
+        let src = dir.appendingPathComponent("collection")
+        let traverse = src.appendingPathComponent("Traverse")
+        let replicant = src.appendingPathComponent("Replicant 3")
+        try FileManager.default.createDirectory(at: traverse, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: replicant, withIntermediateDirectories: true)
+
+        let installer = try installerApp("Traverse_Installer_v1", in: traverse)
+        let resources = installer.appendingPathComponent("Contents/Resources")
+        try pluginZip("Traverse.vst3", id: "com.example.rafale.tests.traverse.vst3", version: "1.0.9",
+                      as: "vst3.zip", in: resources)
+        try pluginZip("Traverse.component", id: "com.example.rafale.tests.traverse.au", version: "1.0.9",
+                      as: "component.zip", in: resources)
+        try pluginZip("Factory.txtbundle", id: "com.example.rafale.tests.presets", version: "1.0",
+                      as: "presets.zip", in: resources)
+        // The other installer keeps its plug-ins inside its executable: it stays a job by hand.
+        _ = try installerApp("Replicant_3_Installer_v3", in: replicant)
+
+        let found = try XCTUnwrap(Analyzer.embedded(in: installer))
+        XCTAssertEqual(found.plugins.map(\.member), ["Traverse.component", "Traverse.vst3"])
+        XCTAssertEqual(found.ignored, ["presets.zip"])
+
+        let r = Analyzer.analyze(url: try diskImage(of: src, name: "Audio Damage"), kind: .dmg)
+        XCTAssertEqual(r.state, .ready, "one folder per product is walked through")
+        XCTAssertEqual(r.payloads.map(\.name), ["Traverse (AU)", "Traverse (VST3)"])
+        XCTAssertEqual(r.payloads.map(\.kind), [.plugin, .plugin])
+        XCTAssertEqual(r.payloads.map(\.destination), ["/Library/Audio/Plug-Ins/Components/Traverse.component",
+                                                        "/Library/Audio/Plug-Ins/VST3/Traverse.vst3"])
+        XCTAssertEqual(r.payloads.map(\.relativePath),
+                       ["Traverse/Traverse_Installer_v1.app/Contents/Resources/component.zip",
+                        "Traverse/Traverse_Installer_v1.app/Contents/Resources/vst3.zip"])
+        XCTAssertEqual(r.payloads.map(\.archiveMember), ["Traverse.component", "Traverse.vst3"])
+        XCTAssertEqual(r.payloads.map(\.version), ["1.0.9", "1.0.9"])
+        XCTAssertEqual(r.payloads.map(\.identifier), ["com.example.rafale.tests.traverse.au",
+                                                       "com.example.rafale.tests.traverse.vst3"])
+        XCTAssertTrue(r.openWhenDone, "Replicant's installer is opened at the end of the batch")
+        XCTAssertTrue(r.notes.contains { $0.contains("presets.zip") })
+        XCTAssertTrue(r.notes.contains { $0.contains("Replicant_3_Installer_v3.app") })
+    }
+
+    func testPluginMembersOfAnArchiveListing() {
+        let listing = """
+        __MACOSX/
+        __MACOSX/Foo.vst3/._Info.plist
+        Foo.vst3/
+        Foo.vst3/Contents/Info.plist
+        Mac/Foo.clap/Contents/Info.plist
+        Mac/Foo.aaxplugin/Contents/Info.plist
+        Readme.pdf
+        Presets/Init.fxp
+        """
+        XCTAssertEqual(Analyzer.pluginMembers(listing: listing), ["Foo.vst3", "Mac/Foo.clap", "Mac/Foo.aaxplugin"])
+    }
+
     func testProductNameOfAnInstaller() {
         func name(_ s: String) -> String { Analyzer.productName(of: URL(fileURLWithPath: "/tmp/\(s).app")) }
         XCTAssertEqual(name("MAP-1.2.1-installer"), "map")
