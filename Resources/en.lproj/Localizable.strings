@@ -192,3 +192,5 @@
 "Installeur InstallBuilder : lancé sans assistant, ouvert à la main s'il refuse." = "InstallBuilder installer: run without its assistant, opened by hand if it refuses.";
 "Décidée par l'installeur" = "Decided by the installer";
 "Mode silencieux refusé : installeur ouvert pour finir à la main." = "Silent mode refused: installer opened to finish by hand.";
+"Extraction de %@…" = "Extracting %@…";
+"Non installé : %@." = "Not installed: %@.";

@@ -73,7 +73,7 @@ struct PkgRef: Hashable {
 /// Ce qu'un fichier de la file installe réellement : une app à copier, un paquet,
 /// ou un installeur InstallBuilder lancé en mode silencieux.
 struct Payload: Identifiable {
-    enum Kind { case app, pkg, installBuilder }
+    enum Kind { case app, pkg, installBuilder, plugin }
     let id = UUID()
     var kind: Kind
     /// Chemin relatif à la racine du conteneur (image montée, archive extraite, dossier du pkg).
@@ -90,6 +90,8 @@ struct Payload: Identifiable {
     var packages: [PkgRef] = []
     var destination = "/"
     var restart: RestartAction = .none
+    /// Plug-in : chemin du bundle dans le zip désigné par `relativePath`.
+    var archiveMember = ""
 }
 
 enum ItemState: Equatable {
@@ -147,6 +149,8 @@ final class QueueItem: ObservableObject, Identifiable {
     @Published var scriptLog = ""
     /// Archive zip déjà extraite pendant l'analyse.
     var workDir: URL?
+    /// Un installeur de la même image reste à finir à la main : on l'ouvre en fin de lot.
+    var openWhenDone = false
 
     init(url: URL, kind: SourceKind) {
         self.url = url
@@ -191,6 +195,7 @@ final class QueueItem: ObservableObject, Identifiable {
         case .app: return "\(src) → App"
         case .pkg: return "\(src) → PKG"
         case .installBuilder: return "\(src) → InstallBuilder"
+        case .plugin: return "\(src) → Plug-in"
         }
     }
 

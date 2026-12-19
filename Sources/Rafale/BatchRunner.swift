@@ -172,10 +172,20 @@ final class BatchRunner {
                     steps.append(RootStep(item: item, payloadID: p.id, label: p.name, command:
                         "/usr/bin/perl -e 'alarm 1800; exec @ARGV' \(shellQuote(launcher)) \(args) < /dev/null"))
                     needsRoot = true
-                case .app:
-                    if !p.identifier.isEmpty, !(await quit(p.identifier, allowed: quitRunningApps)) {
+                case .app, .plugin:
+                    var src = src
+                    if p.kind == .app, !p.identifier.isEmpty, !(await quit(p.identifier, allowed: quitRunningApps)) {
                         failure = L("App ouverte : quittez-la puis relancez")
                         break
+                    }
+                    if p.kind == .plugin {
+                        item.state = .running(-1, L("Extraction de %@…", p.name))
+                        let zip = src, member = p.archiveMember
+                        guard let bundle = await bg({ Self.extract(member, from: zip) }) else {
+                            failure = L("Archive illisible")
+                            break
+                        }
+                        src = bundle
                     }
                     item.state = .running(-1, L("Copie de %@…", p.name))
                     let dest = URL(fileURLWithPath: p.destination)
@@ -281,7 +291,8 @@ final class BatchRunner {
             return false
         }
         refusedSilent.forEach { $0.log += L("Mode silencieux refusé : installeur ouvert pour finir à la main.") + "\n" }
-        if !stopping { (manual + refusedSilent).forEach { NSWorkspace.shared.open($0.url) } }
+        let partlyManual = items.filter { $0.openWhenDone && $0.state == .done }
+        if !stopping { (manual + refusedSilent + partlyManual).forEach { NSWorkspace.shared.open($0.url) } }
         try? FileManager.default.removeItem(at: stopFlag)
         return outcome
     }
@@ -336,6 +347,14 @@ final class BatchRunner {
     }
 
     // MARK: Copie d'une app
+
+    /// Extrait un plug-in de son zip dans le dossier de travail ; nil si l'archive est illisible.
+    nonisolated private static func extract(_ member: String, from zip: URL) -> URL? {
+        let dir = Scratch.make("plugin")
+        guard Shell.run("/usr/bin/ditto", ["-x", "-k", zip.path, dir.path]).ok else { return nil }
+        let bundle = dir.appendingPathComponent(member)
+        return FileManager.default.fileExists(atPath: bundle.path) ? bundle : nil
+    }
 
     nonisolated private static func staging(for dest: URL) -> URL {
         dest.deletingLastPathComponent().appendingPathComponent("." + dest.lastPathComponent + ".rafale")

@@ -81,6 +81,8 @@ enum Analyzer {
         var state: ItemState = .ready
         var workDir: URL?
         var hasLicense = false
+        /// Un installeur reste à lancer à la main à côté de ce que Rafale installe lui-même.
+        var openWhenDone = false
     }
 
     static func analyze(url: URL, kind: SourceKind) -> Result {
@@ -170,19 +172,54 @@ enum Analyzer {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
+    private static func isPlainFolder(_ u: URL) -> Bool {
+        !["app", "pkg", "mpkg"].contains(u.pathExtension.lowercased())
+            && (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+    }
+
     private static func scan(root: URL, into r: inout Result) {
         var dir = root
         var prefix = ""
         var entries = visible(dir)
         // Archive dont tout le contenu est rangé dans un seul dossier.
-        if entries.count == 1, let only = entries.first,
-           !["app", "pkg", "mpkg"].contains(only.pathExtension.lowercased()),
-           (try? only.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+        if entries.count == 1, let only = entries.first, isPlainFolder(only) {
             dir = only
             prefix = only.lastPathComponent + "/"
             entries = visible(dir)
         }
+        var found = Result()
+        scanFolder(entries, prefix: prefix, into: &found)
 
+        // Image qui range un installeur par dossier (une collection) : on les parcourt tous.
+        let folders = entries.filter(isPlainFolder)
+        if case .unsupported = found.state, folders.count > 1 {
+            var ready: [Result] = [], manual: [Result] = []
+            for f in folders {
+                var part = Result()
+                scanFolder(visible(f), prefix: prefix + f.lastPathComponent + "/", into: &part)
+                switch part.state {
+                case .ready where !part.payloads.isEmpty: ready.append(part)
+                case .manual: manual.append(part)
+                default: break
+                }
+            }
+            if !ready.isEmpty {
+                found = Result()
+                found.payloads = ready.flatMap(\.payloads)
+                found.notes = ready.flatMap(\.notes) + manual.flatMap(\.notes)
+                found.openWhenDone = !manual.isEmpty
+            } else if let first = manual.first {
+                found = first
+                found.notes = manual.flatMap(\.notes)
+            }
+        }
+        r.payloads = found.payloads
+        r.notes += found.notes
+        r.state = found.state
+        r.openWhenDone = found.openWhenDone
+    }
+
+    private static func scanFolder(_ entries: [URL], prefix: String, into r: inout Result) {
         func isUninstaller(_ u: URL) -> Bool {
             let l = u.lastPathComponent.lowercased()
             return l.contains("uninstall") || l.contains("désinstall") || l.contains("desinstall")
@@ -206,10 +243,20 @@ enum Analyzer {
             if let hit = inner {
                 let (wrapper, found) = hit
                 let base = prefix + wrapper.lastPathComponent + "/"
-                r.payloads = found.pkgs.isEmpty
-                    ? found.apps.map { inspectApp($0, relative: base + $0.relativePath(from: wrapper)) }
-                    : found.pkgs.map { inspectPkg($0, relative: base + $0.relativePath(from: wrapper)) }
+                if found.pkgs.isEmpty {
+                    let trust = found.plugins.isEmpty ? (Trust.unknown, "") : assess(wrapper, type: "execute")
+                    r.payloads = found.apps.map { inspectApp($0, relative: base + $0.relativePath(from: wrapper)) }
+                        + found.plugins.map {
+                            inspectPlugin($0.archive, member: $0.member,
+                                          relative: base + $0.archive.relativePath(from: wrapper), trust: trust)
+                        }
+                } else {
+                    r.payloads = found.pkgs.map { inspectPkg($0, relative: base + $0.relativePath(from: wrapper)) }
+                }
                 r.notes.append(L("Tiré de « %@ » : installé sans ouvrir l'assistant.", wrapper.lastPathComponent))
+                if found.pkgs.isEmpty, !found.ignored.isEmpty {
+                    r.notes.append(L("Non installé : %@.", found.ignored.joined(separator: ", ")))
+                }
             } else if let builder = apps.first(where: isInstallBuilder) {
                 // InstallBuilder sait s'installer sans assistant ; en cas d'échec on l'ouvre à la main.
                 r.payloads = [inspectInstallBuilder(builder, relative: prefix + builder.lastPathComponent)]
@@ -228,6 +275,16 @@ enum Analyzer {
     struct Embedded {
         var pkgs: [URL] = []
         var apps: [URL] = []
+        /// Plug-ins audio rangés dans des zips (`vst3.zip`, `component.zip`…).
+        var plugins: [PluginRef] = []
+        /// Zips de `Resources` sans plug-in reconnu (préréglages, documentation…).
+        var ignored: [String] = []
+    }
+
+    struct PluginRef: Equatable {
+        var archive: URL
+        /// Chemin du bundle dans l'archive, par exemple « Traverse.vst3 ».
+        var member: String
     }
 
     /// Paquets et apps transportés par un installeur `.app`, qu'on peut installer sans lancer celui-ci.
@@ -258,6 +315,11 @@ enum Analyzer {
                    fm.fileExists(atPath: url.appendingPathComponent("Contents/Info.plist").path) {
                     apps.append(url)
                 }
+            case "zip":
+                guard url.standardizedFileURL.path.hasPrefix(resources), !uninstaller else { break }
+                let members = pluginMembers(of: url)
+                if members.isEmpty { found.ignored.append(url.lastPathComponent) }
+                found.plugins += members.map { PluginRef(archive: url, member: $0) }
             case "framework", "bundle", "plugin", "appex", "xpc", "kext", "dylib", "lproj", "nib", "storyboardc":
                 walker.skipDescendants()
             default:
@@ -279,7 +341,79 @@ enum Analyzer {
         let sort: (URL, URL) -> Bool = { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         found.pkgs.sort(by: sort)
         found.apps.sort(by: sort)
-        return found.pkgs.isEmpty && found.apps.isEmpty ? nil : found
+        found.plugins.sort { sort($0.archive, $1.archive) }
+        found.ignored.sort()
+        return found.pkgs.isEmpty && found.apps.isEmpty && found.plugins.isEmpty ? nil : found
+    }
+
+    // MARK: Plug-ins audio
+
+    /// Dossier système de chaque format de plug-in.
+    static let pluginFolders: [String: String] = [
+        "component": "/Library/Audio/Plug-Ins/Components",
+        "vst3": "/Library/Audio/Plug-Ins/VST3",
+        "vst": "/Library/Audio/Plug-Ins/VST",
+        "clap": "/Library/Audio/Plug-Ins/CLAP",
+        "aaxplugin": "/Library/Application Support/Avid/Audio/Plug-Ins",
+    ]
+
+    static let pluginFormats: [String: String] = [
+        "component": "AU", "vst3": "VST3", "vst": "VST", "clap": "CLAP", "aaxplugin": "AAX",
+    ]
+
+    /// Bundles de plug-ins d'une archive, à la racine ou dans un premier dossier.
+    static func pluginMembers(of zip: URL) -> [String] {
+        let listing = Shell.run("/usr/bin/zipinfo", ["-1", zip.path]).out
+        return pluginMembers(listing: listing)
+    }
+
+    static func pluginMembers(listing: String) -> [String] {
+        var members: [String] = []
+        for line in listing.split(separator: "\n") {
+            let parts = line.split(separator: "/", omittingEmptySubsequences: true).prefix(2).map(String.init)
+            guard parts.first != "__MACOSX" else { continue }
+            for (i, part) in parts.enumerated() where pluginFolders[(part as NSString).pathExtension.lowercased()] != nil {
+                let member = parts[0...i].joined(separator: "/")
+                if !members.contains(member) { members.append(member) }
+                break
+            }
+        }
+        return members
+    }
+
+    static func inspectPlugin(_ zip: URL, member: String, relative: String, trust: (Trust, String)) -> Payload {
+        let bundle = (member as NSString).lastPathComponent
+        let ext = (bundle as NSString).pathExtension.lowercased()
+        let base = (bundle as NSString).deletingPathExtension
+        var p = Payload(kind: .plugin, relativePath: relative, name: "\(base) (\(pluginFormats[ext] ?? ext.uppercased()))")
+        p.archiveMember = member
+        p.destination = (pluginFolders[ext] ?? "/Library/Audio/Plug-Ins") + "/" + bundle
+        (p.trust, p.trustDetail) = trust
+
+        // Seul l'Info.plist est extrait pour lire la version.
+        let dir = Scratch.make("plugin")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        Shell.run("/usr/bin/unzip", ["-qq", "-o", zip.path, member + "/Contents/Info.plist", "-d", dir.path])
+        let info = NSDictionary(contentsOf: dir.appendingPathComponent(member + "/Contents/Info.plist"))
+        p.identifier = info?["CFBundleIdentifier"] as? String ?? ""
+        let build = info?["CFBundleVersion"] as? String ?? ""
+        p.version = info?["CFBundleShortVersionString"] as? String ?? build
+
+        // « 12 files, 3456789 bytes uncompressed, … » : la taille du plug-in une fois extrait.
+        let total = Shell.run("/usr/bin/zipinfo", ["-t", zip.path]).out.split(separator: " ")
+        if let i = total.firstIndex(where: { $0.hasPrefix("bytes") }), i > 0 { p.sizeBytes = Int64(total[i - 1]) ?? 0 }
+
+        if let cur = NSDictionary(contentsOfFile: p.destination + "/Contents/Info.plist") {
+            let curBuild = cur["CFBundleVersion"] as? String ?? ""
+            let curVersion = cur["CFBundleShortVersionString"] as? String ?? curBuild
+            p.installedVersion = curVersion
+            var order = compareVersions(p.version, curVersion)
+            if order == .orderedSame { order = compareVersions(build, curBuild) }
+            p.comparison = order == .orderedDescending ? .update : order == .orderedSame ? .same : .older
+        } else {
+            p.comparison = .new
+        }
+        return p
     }
 
     /// Installeur fait avec InstallBuilder (VMware/Broadcom) : un lanceur `installbuilder.sh`
